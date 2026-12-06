@@ -1,5 +1,5 @@
 import { hashMatches } from "../../../reader/auth.ts";
-import { jobManager, validCallId, type JobManager, type SaveBatchTask, type SaveBatchJob } from "./jobs.ts";
+import { jobManager, validCallId, type JobManager, type SaveBatchTask, type SaveErrorCode } from "./jobs.ts";
 
 const headers = { "cache-control": "no-store" };
 
@@ -7,6 +7,9 @@ export interface SaveBatchRequestItem {
   url: string;
   website?: string;
   section?: string;
+  title?: string;
+  summary?: string;
+  publishedAt?: string;
   callId?: string;
 }
 
@@ -40,8 +43,34 @@ export interface SaveBatchStatusResponse {
     status: "saved" | "failed";
     savedFile?: string;
     partial?: boolean;
-    error?: string;
+    error?: string | null;
+    errorCode?: SaveErrorCode;
+    upstreamStatus?: number;
+    evidence?: string;
   })[];
+}
+
+/** Headline fields come from feeds, so reject anything out of bounds. */
+function validateHeadlineData(items: SaveBatchRequestItem[]): string | null {
+  for (const item of items) {
+    if (item.title !== undefined && (typeof item.title !== "string" || item.title.trim() === "" || item.title.length > 500)) {
+      return "title must be a non-empty string of at most 500 characters.";
+    }
+    if (item.summary !== undefined && (typeof item.summary !== "string" || item.summary.trim() === "" || item.summary.length > 5000)) {
+      return "summary must be a non-empty string of at most 5000 characters.";
+    }
+    if (item.publishedAt !== undefined) {
+      if (typeof item.publishedAt !== "string" || !isIsoTimestamp(item.publishedAt)) {
+        return "publishedAt must be an ISO 8601 date or date-time, for example 2026-12-05T21:28:00Z.";
+      }
+    }
+  }
+  return null;
+}
+
+function isIsoTimestamp(value: string): boolean {
+  const parsed = Date.parse(value.length === 10 ? `${value}T00:00:00.000Z` : value);
+  return Number.isFinite(parsed);
 }
 
 export async function handleSaveBatchRequest(
@@ -79,6 +108,12 @@ export async function handleSaveBatchRequest(
     typeof item === "string" ? { url: item } : item
   );
 
+  // Headline data is untrusted feed text: bounded in length and dates must parse.
+  const headlineProblem = validateHeadlineData(normalizedUrls);
+  if (headlineProblem) {
+    return Response.json({ error: headlineProblem }, { status: 400, headers });
+  }
+
   // Validate callIds if provided (format + existence)
   for (const item of normalizedUrls) {
     if (item.callId) {
@@ -98,6 +133,9 @@ export async function handleSaveBatchRequest(
     website: item.website ?? "",
     section: item.section ?? "",
     callId: item.callId,
+    title: item.title?.trim(),
+    summary: item.summary?.trim(),
+    publishedAt: item.publishedAt,
   }));
 
   // Start the background job

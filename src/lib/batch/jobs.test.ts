@@ -12,6 +12,11 @@ import { buildLinksReport, generateLinks } from "../rss/links.ts";
 import { createLinksHandler } from "../rss/api.ts";
 import { feedInventory, mainFeeds } from "../rss/sources.ts";
 
+const TEXT_FIXTURE =
+    "Synthetic article body used by naming tests. " +
+    "Synthetic article body used by naming tests. ".repeat(6);
+
+
 function reportFixture(groups: [string, string, string[]][]): string {
   return JSON.stringify(buildLinksReport(groups.map(([site, section, urls]) => ({ site, section, urls, url: "https://example.com/feed", ok: true })), new Date("2026-10-11T12:34:56Z"), 100));
 }
@@ -414,7 +419,7 @@ test("batch save passes callId through the real save handler and writes the arti
           author: "",
           published: "",
           originalUrl: "https://example.com/story",
-          text: "Text",
+          text: TEXT_FIXTURE,
           markdown: "# Article\nText",
           images: [],
           partial: false,

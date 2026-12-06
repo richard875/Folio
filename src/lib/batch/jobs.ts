@@ -7,10 +7,68 @@ import { publicFetch } from "../runtime/network.ts";
 import { syncDirectory } from "../runtime/storage.ts";
 import { linksReportPath, parseLinksReport } from "../rss/report.ts";
 
-export type ArticleTask = { website: string; section: string; url: string };
+export type ArticleTask = {
+  website: string;
+  section: string;
+  url: string;
+  /** Optional feed headline fields for the reader; never article content. */
+  title?: string;
+  summary?: string;
+  publishedAt?: string;
+};
 export type JobStatus = "in progress" | "completed" | "partial" | "error";
 export type ArticleResultStatus = "saved" | "failed";
 export type JobPhase = "collecting links" | "saving articles" | "finished";
+
+/** Reason codes for why an article save failed. */
+export type SaveErrorCode =
+  | "access_denied"
+  | "rate_limited"
+  | "challenge_page"
+  | "no_article_content"
+  | "timeout"
+  | "unsupported"
+  | "internal_error";
+
+/**
+ * Caller-facing text for each save failure. Upstream bodies are logged server
+ * side only: an untrusted publisher page must never be relayed to the client.
+ */
+const SAVE_ERROR_MESSAGES: Record<SaveErrorCode, string> = {
+  access_denied: "Access denied. Check the access hash.",
+  unsupported: "This article could not be retrieved.",
+  challenge_page: "Challenge page detected (CAPTCHA or verification required).",
+  no_article_content: "Could not extract an article. Please try again later.",
+  rate_limited: "The service is rate limiting saves. Try again later.",
+  timeout: "Saving this article timed out.",
+  internal_error: "Unable to save this article. Please try again later.",
+};
+
+/** Codes the save API is allowed to report through its own x-error-code header. */
+const SAVE_ERROR_CODES: Record<string, SaveErrorCode> = {
+  access_denied: "access_denied",
+  rate_limited: "rate_limited",
+  challenge_page: "challenge_page",
+  no_article_content: "no_article_content",
+  timeout: "timeout",
+  unsupported: "unsupported",
+  internal_error: "internal_error",
+};
+
+/** Map an HTTP failure onto a reason code when the save API did not report one. */
+export function errorCodeForStatus(status: number, body: string): SaveErrorCode {
+  const lower = (body || "").toLowerCase();
+  if (status === 401) return "access_denied";
+  if (status === 429) return "rate_limited";
+  if (status === 422) {
+    if (/challenge|just a moment|captcha|access denied|are you a robot|cloudflare/i.test(lower)) {
+      return "challenge_page";
+    }
+    return "no_article_content";
+  }
+  if (status >= 400 && status < 500) return "unsupported";
+  return "internal_error";
+}
 
 /** Common base type for all job types. */
 type BaseJob = {
@@ -32,6 +90,9 @@ type BaseJob = {
     savedFile?: string;
     partial?: boolean;
     error?: string;
+    errorCode?: SaveErrorCode;
+    upstreamStatus?: number;
+    evidence?: string;
   })[];
 };
 
@@ -44,7 +105,12 @@ export type SaveBatchJob = BaseJob & {
   phase: "saving articles" | "finished";
 };
 
-export type SaveBatchTask = ArticleTask & { callId?: string };
+export type SaveBatchTask = ArticleTask & {
+  callId?: string;
+  title?: string;
+  summary?: string;
+  publishedAt?: string;
+};
 
 export function validCallId(value: string): boolean {
   return /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value);
@@ -339,10 +405,16 @@ export class JobManager {
               const result = await this.saveTask(job.callId, task, hash, format, deadline);
               // Update the result in place
               const idx = job.results.findIndex((r) => r.url === task.url && r.status === "failed" && r.error === "pending");
+              // Feed headlines are evidence for the reader, never article
+              // content: they are echoed but never counted as saved or stored.
+              const withEvidence =
+                result.status === "failed" && !result.savedFile && (task.title || task.summary || task.publishedAt)
+                  ? { ...result, evidence: "headline_only" as const }
+                  : result;
               if (idx >= 0) {
-                job.results[idx] = { ...task, ...result };
+                job.results[idx] = { ...task, ...withEvidence };
               } else {
-                job.results.push({ ...task, ...result });
+                job.results.push({ ...task, ...withEvidence });
               }
               if (result.status === "saved") job.saved++;
               else job.failed++;
@@ -403,7 +475,9 @@ export class JobManager {
       } catch {
         return {
           status: "failed" as const,
+          url: articleUrl,
           error: "Unable to resolve this article's publisher URL.",
+          errorCode: "unsupported" as SaveErrorCode,
         };
       }
     }
@@ -431,22 +505,42 @@ export class JobManager {
           continue;
         }
         const savedFile = response.headers.get("x-saved-file");
-        await response.body?.cancel();
-        if (response.ok && savedFile)
+        if (response.ok && savedFile) {
+          await response.body?.cancel().catch(() => {});
           return {
             status: "saved" as const,
             url: articleUrl,
             savedFile,
             partial: response.status === 206,
           };
-        // Log the actual error from save API for debugging
+        }
+        // Read the body before releasing the stream: a cancel makes text() throw.
         const errorText = await response.text().catch(() => "");
-        console.error("[job] save failed:", { url: articleUrl, status: response.status, statusText: response.statusText, error: errorText });
-        return { status: "failed" as const, error: `Save failed (${response.status}): ${errorText || "Unable to save this article."}` };
+        await response.body?.cancel().catch(() => {});
+        const reported = (response.headers.get("x-error-code") || "").trim();
+        const code = SAVE_ERROR_CODES[reported] ?? errorCodeForStatus(response.status, errorText);
+        console.error("[job] save failed:", { url: articleUrl, status: response.status, statusText: response.statusText, errorCode: code, error: errorText });
+        return {
+          status: "failed" as const,
+          url: articleUrl,
+          error: SAVE_ERROR_MESSAGES[code],
+          errorCode: code,
+          upstreamStatus: response.status,
+        };
       }
     } catch (error) {
-      console.error("[job] save exception:", { url: articleUrl, error: error instanceof Error ? error.message : error });
-      return { status: "failed" as const, error: error instanceof Error ? error.message : "Unable to save this article." };
+      // Only a request the transport actually gave up on is a timeout. Everything
+      // else is an internal failure and must not be reported as a slow publisher.
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError" || /timeout|timed out|aborted/i.test(error.message));
+      const code: SaveErrorCode = timedOut ? "timeout" : "internal_error";
+      console.error("[job] save exception:", { url: articleUrl, errorCode: code, error: error instanceof Error ? error.message : error });
+      return {
+        status: "failed" as const,
+        url: articleUrl,
+        error: SAVE_ERROR_MESSAGES[code],
+        errorCode: code,
+        upstreamStatus: undefined,
+      };
     }
   }
 }

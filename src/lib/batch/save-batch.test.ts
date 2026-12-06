@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { handleSaveBatchRequest, handleSaveBatchStatus } from "./save-batch.ts";
-import { JobManager, validCallId, type Job, type SaveBatchJob } from "./jobs.ts";
+import { JobManager, validCallId } from "./jobs.ts";
 import { randomUUID } from "node:crypto";
 
 const TEST_HASH = "batch-test-key";
