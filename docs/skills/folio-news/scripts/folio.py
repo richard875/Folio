@@ -63,6 +63,36 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise FolioError("Redirect rejected; no request was forwarded.")
 
 
+MAX_ERROR_BODY = 2048
+
+
+def server_error_detail(exc, secrets=()):
+    """Echo the server's own short, safe 400 explanation; never the raw body.
+
+    Only a JSON object with a bounded, control-character-free `error` string is
+    used, and never text that repeats the access key or origin.
+    """
+    try:
+        raw = exc.read(MAX_ERROR_BODY + 1)
+    except Exception:
+        return ""
+    if len(raw) > MAX_ERROR_BODY:
+        return ""
+    try:
+        body = json.loads(raw.decode("utf-8"))
+        message = body["error"] if isinstance(body, dict) else None
+    except (UnicodeError, ValueError, KeyError, TypeError):
+        return ""
+    if not isinstance(message, str) or not message.strip() or len(message) > 300:
+        return ""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in message):
+        return ""
+    compact = " ".join(message.split())
+    if any(secret and secret in compact for secret in secrets):
+        return ""
+    return compact
+
+
 class Client:
     def __init__(self, origin=None, access_hash=None, opener=None):
         origin = origin if origin is not None else os.environ.get("FOLIO_ORIGIN", "")
@@ -141,9 +171,14 @@ class Client:
                 return result
         except urllib.error.HTTPError as exc:
             code = exc.code
+            # A 400 carries the server's own validation message (for example an
+            # unknown publisher filter). Echo only that bounded JSON field, never
+            # the exception, headers, Location or any raw body.
+            detail = server_error_detail(exc, {self.key, url.quote(self.key, safe=""),
+                                               url.quote_plus(self.key)}) if code == 400 else ""
             exc.close()
-            # Do not echo exception, Location, headers or error body (may include hash).
             hint = {401: "Check secure credential configuration.",
+                    400: detail or "Request failed.",
                     409: "Stale catalog or snapshot; rediscover, never mix versions.",
                     429: "Busy; wait at least five seconds before an explicit retry.",
                     502: "Upstream feeds failed."}.get(code, "Request failed.")

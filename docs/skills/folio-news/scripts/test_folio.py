@@ -130,6 +130,29 @@ class SecurityTests(unittest.TestCase):
             self.assertNotIn(ORIGIN, str(caught.exception))
             self.assertEqual(len(net.requests), 1)
 
+    def test_catalog_400_names_the_unknown_publisher(self):
+        message = 'Unknown publisher "The Wall Street Journal". Did you mean "WSJ"?'
+        error = urllib.error.HTTPError(ORIGIN, 400, "Bad Request", {},
+                                       io.BytesIO(json.dumps({"error": message}).encode()))
+        c, net = client(error)
+        with self.assertRaises(folio.FolioError) as caught:
+            c.catalog(publishers=("The Wall Street Journal",))
+        self.assertIn("The Wall Street Journal", str(caught.exception))
+        self.assertIn('Did you mean "WSJ"?', str(caught.exception))
+        self.assertIn("HTTP 400", str(caught.exception))
+        self.assertNotIn(KEY, str(caught.exception))
+        self.assertNotIn(ORIGIN, str(caught.exception))
+
+    def test_400_detail_never_echoes_secrets_or_foreign_bodies(self):
+        for body in [json.dumps({"error": KEY}).encode(), KEY.encode(), b"not json",
+                     b'{"error": "line\nbreak"}', b'{"error": "' + b"x" * 301 + b'"}',
+                     b'{"error": ""}', b"[]", b"null"]:
+            error = urllib.error.HTTPError(ORIGIN, 400, "Bad Request", {}, io.BytesIO(body))
+            c, _ = client(error)
+            with self.assertRaises(folio.FolioError) as caught:
+                c.catalog(publishers=("WSJ",))
+            self.assertNotIn(KEY, str(caught.exception))
+
     def test_timeout_no_repeat(self):
         c, net = client(urllib.error.URLError(KEY))
         with self.assertRaises(folio.FolioError) as caught:
