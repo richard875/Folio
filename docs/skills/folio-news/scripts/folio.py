@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bounded Folio-only client. Secrets are environment-only; no automatic retries."""
 import argparse
+import datetime
 import hashlib
 import http.client
 import json
@@ -46,6 +47,15 @@ def basename(value):
             and all(ord(c) >= 32 for c in value), "Unsafe article filename.")
     require(value != "verification-ledger.json", "Reserved article filename.")
     return value
+
+
+def iso_timestamp(value):
+    """Return the parsed ISO 8601 date/date-time, or None when it does not parse."""
+    text = value if len(value) > 10 else value + "T00:00:00"
+    try:
+        return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -176,8 +186,17 @@ class Client:
         require(isinstance(body, dict) and set(body) == {"urls", "format"} and body["format"] == "markdown")
         require(isinstance(body["urls"], list) and 1 <= len(body["urls"]) <= 100)
         for item in body["urls"]:
-            require(isinstance(item, dict) and set(item) <= {"url", "website", "section"} and "url" in item)
+            require(isinstance(item, dict) and set(item) <= {"url", "website", "section", "title", "summary", "publishedAt"} and "url" in item)
             require(all(isinstance(v, str) for v in item.values()))
+            if "title" in item:
+                require(item["title"].strip() and len(item["title"]) <= 500,
+                        "title must be a non-empty string of at most 500 characters.")
+            if "summary" in item:
+                require(item["summary"].strip() and len(item["summary"]) <= 5000,
+                        "summary must be a non-empty string of at most 5000 characters.")
+            if "publishedAt" in item:
+                require(iso_timestamp(item["publishedAt"]) is not None,
+                        "publishedAt must be an ISO 8601 date or date-time, for example 2026-12-05T21:28:00Z.")
             try:
                 parsed = url.urlsplit(item["url"])
                 require(parsed.scheme in {"http", "https"} and parsed.hostname

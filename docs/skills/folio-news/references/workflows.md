@@ -7,6 +7,9 @@
    Inspect the feed query as well as its label: Reuters all-stories country
    editions change Google News locale, not topic coverage. Rediscover changed
    IDs/versions; do not turn locale preference into a claim of local reporting.
+   An unknown publisher filter returns HTTP 400 naming the bad value and
+   suggesting close valid names from the catalog; use a suggested name or
+   omit the filter and inspect all publishers.
 3. Fetch one bounded batch, then inspect statuses/warnings and deduplicate candidate URLs and stories. Counts are ceilings, not relevance/quantity guarantees. Consider recency, direct relevance, source diversity and redundancy. An empty feed is not proof no relevant news exists. Do not override unsupported-source/domain restrictions or invent replacement URLs/IDs; choose another discovered ID or report the gap. A second targeted discovery/fetch round is allowed if needed, then stop and report limits (maximum two rounds).
 4. Select a manageable set (default roughly 5–10 stories, fewer for narrow topics). Only submit URLs actually returned as candidates; do not invent publisher URLs or follow raw feed/Google wrappers. Explain if only headline/snippet evidence is available.
 5. Save selected articles once. Record call ID, poll explicitly at five-second intervals (bounded to 24 polls per chat run), and retain terminal status JSON locally without credentials. If still running, report pending with ID, not fabricated completion.
@@ -42,7 +45,10 @@ match the requested story and contain substantive reporting? An archive picker,
 challenge, service error or unrelated body is unusable evidence even when
 `partial=false` and integrity checks pass. Exclude it from story synthesis, retain
 its filename in the ledger, and report a content-quality/coverage gap separately
-from transport or checksum failure. Cite original publisher URLs, not a retrieval
+from transport or checksum failure. When a status result carries
+`evidence:"headline_only"` with no `savedFile`, retrieval failed and only feed
+headline data was echoed: treat that story as candidate-only, cite its publisher
+URL, and keep it out of saved-text synthesis. Cite original publisher URLs, not a retrieval
 service's `sourceUrl`; snapshot dates are not publication dates.
 
 Per-article upstream 401/403/429, unsupported-site or timeout errors are not

@@ -226,6 +226,22 @@ class CommandTests(unittest.TestCase):
             c.save(body)
         self.assertEqual(len(net.requests), 1)
 
+    def test_save_accepts_feed_headline_fields(self):
+        body = {"urls": [{"url": "https://publisher.example/article", "website": "Publisher",
+                          "title": "Rates Fall", "summary": "The Fed paused.",
+                          "publishedAt": "2026-12-05T21:28:00Z"}], "format": "markdown"}
+        c, _ = client({"callId": "job-123", "statusEndpoint": "/api/save-batch/status?callId=job-123"})
+        self.assertEqual(c.save(body)["callId"], "job-123")
+
+    def test_save_rejects_out_of_bounds_headline_fields(self):
+        for extra in [{"title": "   "}, {"title": "x" * 501}, {"summary": ""}, {"summary": "x" * 5001},
+                      {"publishedAt": "not a date"}, {"publishedAt": "last tuesday"}]:
+            body = {"urls": [{"url": "https://publisher.example/article", **extra}], "format": "markdown"}
+            c, net = client()
+            with self.assertRaises(folio.FolioError):
+                c.save(body)
+            self.assertFalse(net.requests)
+
     def test_save_bounds_and_credentials(self):
         for body in [{"urls": [], "format": "markdown"}, {"urls": [{}] * 101, "format": "markdown"},
                      {"urls": [{"url": "https://u:p@publisher.example/x"}], "format": "markdown"},

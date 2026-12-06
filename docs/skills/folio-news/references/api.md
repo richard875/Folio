@@ -7,7 +7,7 @@ All requests target the configured HTTPS root origin and append only query authe
 `GET /api/feed-catalog?q=canada&q=economy&limit=25`
 
 - Omit `q` for enumeration; otherwise 1–12 literal strings, each 1–80 characters. Matching is case/accent-insensitive substring **OR** over catalog metadata, not full article text. It is not regex, semantic search, or an AND query.
-- Optional repeated `publisher` values are exact names; `limit` is 1–100, default 25. Follow returned `nextUrl`/cursor without altering its query.
+- Optional repeated `publisher` values are exact names; `limit` is 1–100, default 25. Follow returned `nextUrl`/cursor without altering its query. An unknown `publisher` value returns HTTP 400 naming the bad value and suggesting close valid publisher names from the catalog.
 - Response: `schemaVersion:1`, `catalogVersion` (64 lowercase hex), `matchMode:"OR"`, `keywords`, `publishers:[{name,feedCount}]`, `inventoryCount`, `totalMatched`, `items`, `nextCursor`, `nextUrl`, `limits`.
 - Each item: `feedId:"feed_" + 64 hex`, `publisher`, `section`, `url`, `ordering`, `format`, `isMain`, `description`, `descriptionSource:"catalog-label"`, `compatibility:"unverified"`, `matchedKeywords`, `matchedFields`, and possibly additional metadata. Labels are inventory metadata; descriptions derive from those labels, **not** publication-authored descriptions. No semantic alias expansion is performed. A broad inventory is not a guarantee a feed works.
 
@@ -63,16 +63,18 @@ unconfirmed; catalog membership never overrides freshness/domain/media filters.
 `POST /api/save-batch` body:
 
 ```json
-{"urls":[{"url":"https://publisher.example/story","website":"Publisher","section":"Economy"}],"format":"markdown"}
+{"urls":[{"url":"https://publisher.example/story","website":"Publisher","section":"Economy","title":"Feed Headline","summary":"Feed Snippet","publishedAt":"2026-12-05T21:28:00Z"}],"format":"markdown"}
 ```
 
-At most 100 articles. HTTP 202 returns `callId,statusEndpoint,...`. Follow only `/api/save-batch/status?callId=...` on the same origin, authenticating it yourself. `GET` status returns `in progress|completed|partial|error` plus counters and `results` with save status, `savedFile`, `partial`, and possible errors. Poll no faster than five seconds. The client does not retry POST or poll automatically. Lost response without ID means uncertain submission, not permission to submit again. Free Render sleep/restarts can lose files/jobs; no automatic replay or durable storage is promised.
+Optional per-item `title` (at most 500 characters), `summary` (at most 5000) and `publishedAt` (ISO 8601 date or date-time) carry feed headline data; bounds violations return HTTP 400. At most 100 articles. HTTP 202 returns `callId,statusEndpoint,...`. Follow only `/api/save-batch/status?callId=...` on the same origin, authenticating it yourself. `GET` status returns `in progress|completed|partial|error` plus counters and `results` with save status, `savedFile`, `partial`, and possible errors. Each result may also carry `errorCode` (a fixed failure classification), `upstreamStatus` (the publisher HTTP status), and `evidence`. A result with `evidence:"headline_only"` and no `savedFile` means retrieval failed: the returned `title`/`summary`/`publishedAt` are feed metadata, not article text, and are never counted as saved. Poll no faster than five seconds. The client does not retry POST or poll automatically. Lost response without ID means uncertain submission, not permission to submit again. Free Render sleep/restarts can lose files/jobs; no automatic replay or durable storage is promised.
 
 ## Saved-file reading
 
 `GET /api/agent/latest` returns `folder,snapshotId,collections` (call IDs), `articleCount,articles,nextManifestUrl`, plus counters/readiness/warnings. Articles include `filename,characters,bytes,sha256,partial,readUrl`. Follow every manifest page, pinned by `folder` and `snapshot` query parameters. Unique filenames must equal `articleCount`. Verify a new job's call ID and saved files against its terminal status before trusting latest.
 
 `GET /api/agent/read?folder=...&snapshot=...&file=...` returns `folder,snapshotId,filename,offset,nextOffset,text,chunkCharacters,totalCharacters,totalBytes,sha256,partial,endOfArticle,nextUrl`. Follow sequentially until `endOfArticle:true` and `nextUrl:null`; concatenate text **without trimming or normalization**. Count Unicode code points (Python `len`), UTF-8 bytes and SHA-256 against the manifest. On 409 discard the incomplete session; do not mix snapshots. `nextManifestUrl` must target exactly `/api/agent/latest`, article navigation exactly `/api/agent/read`. Reject cross-origin URLs, credentials, fragments, hash parameters, unexpected paths/queries, changed pins, loops and unsafe filenames.
+
+Article text includes optional metadata lines when available: `**Updated:** <date>` (article:modified_time) and `**Retrieved:** <ISO timestamp>` (when the article was saved). These are informational; snapshot dates are not publication dates.
 
 Reading all saved files with valid checksums is distinct from successful complete publisher extraction. Preserve partial flags and collection failures in the final answer.
 
