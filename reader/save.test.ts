@@ -7,12 +7,16 @@ import { handleSaveRequest } from "./save-api.ts";
 import { articleNames, saveArticle } from "./save.ts";
 import type { ArticleResult } from "./types.ts";
 
+const TEXT_FIXTURE =
+  "Synthetic article body used by naming tests. " +
+  "Synthetic article body used by naming tests. ".repeat(6);
+
 const article: ArticleResult = {
   title: "One Two Three Four Five Six",
   author: "Example Author",
   published: "2026-10-11",
   originalUrl: "https://www.reuters.com/world/example-story/",
-  text: "Article text.",
+  text: TEXT_FIXTURE,
   markdown: "## Article\n\nArticle text.\n",
   images: [],
   partial: false,

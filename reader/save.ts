@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ArticleResult } from "./types.ts";
 import { writeNewFile } from "../src/lib/runtime/storage.ts";
+import { assertSaveableArticle } from "./validation.ts";
 
 export type SaveOptions = {
   format?: string;
@@ -73,6 +74,9 @@ export async function saveArticle(
   article: ArticleResult,
   options: SaveOptions = {},
 ): Promise<string> {
+  // W2: nothing is written for a challenge, error, picker or shell page,
+  // whatever produced the extraction.
+  assertSaveableArticle({ title: article.title, text: article.text, sourceUrl: effectiveUrl(article) });
   const root = resolve(options.outputDir ?? resolve(process.cwd(), "output/articles"));
   const format = options.format === "json" ? "json" : "markdown";
   const extension = format === "json" ? "json" : "md";

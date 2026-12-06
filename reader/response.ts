@@ -15,7 +15,7 @@ export function parseArticleResponse(body: string, finalUrl: string, method: str
     try { publicUrl(envelope[2]); } catch { return null; }
     const text = envelope[4].trim();
     if (text.length < 280) return null;
-    return { title: envelope[1].trim(), author: "", published: "", text, images: [] };
+    return { title: envelope[1].trim(), author: "", published: "", updated: "", text, images: [] };
   }
 
   if (url.hostname === "freedium-mirror.cfd" && ["freedium-mirror", "freedium-mirror-encoded"].includes(method) &&

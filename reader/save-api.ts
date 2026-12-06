@@ -15,7 +15,12 @@ export async function handleSaveRequest(
   const format = (url.searchParams.get("format") || "markdown").toLowerCase();
   const callId = url.searchParams.get("callId");
   try {
-    const article = await read(url.searchParams.get("url") || "", url.searchParams.get("hash"));
+    const article = await read(
+      url.searchParams.get("url") || "",
+      url.searchParams.get("hash"),
+      url.searchParams.get("title") || undefined,
+      url.searchParams.get("publishedAt") || undefined,
+    );
     if (callId && !validCallId(callId)) {
       return Response.json(
         { error: "Invalid callId." },
@@ -61,6 +66,8 @@ export async function handleSaveRequest(
     console.error("[save-api] error:", { status, message, url: url.searchParams.get("url"), error: error instanceof Error ? error.stack : error });
     const headers: Record<string, string> = { "cache-control": "no-store" };
     if (status === 429) headers["retry-after"] = "60";
+    const code = (error as { code?: string }).code;
+    if (typeof code === "string" && code) headers["x-error-code"] = code;
     if (format === "json" || (request.headers.get("accept") || "").includes("application/json")) {
       return Response.json({ error: message }, { status, headers });
     }

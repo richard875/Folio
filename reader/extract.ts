@@ -1,9 +1,11 @@
 import { Readability } from "@mozilla/readability";
 import { parseHTML } from "linkedom";
 import type { ArticleImage } from "./types";
+import { challengeSignals, isChallengeHtml, isServiceTitle } from "./validation.ts";
 
 // Compatibility exports; retrieval settings now live with the method catalog.
 export { userAgentFor, GOOGLEBOT_UA, BINGBOT_UA, FACEBOOK_UA, TWITTER_UA } from "./methods.ts";
+export { isChallengeHtml, challengeSignals };
 
 function meta(doc: Document, sel: string): string {
   const el = doc.querySelector(sel);
@@ -85,6 +87,7 @@ export type ParsedPage = {
   title: string;
   author: string;
   published: string;
+  updated: string;
   text: string;
   images: ArticleImage[];
 };
@@ -99,11 +102,16 @@ function readableText(content: string): string {
   return document.body.textContent || "";
 }
 
-const CHALLENGE = /just a moment|enable javascript|cf-browser-verification|access denied|captcha|are you a robot/i;
+/** True when the document title is a challenge or application-shell title. */
+function isChallengeTitle(docTitle: string): boolean {
+  const value = docTitle.trim();
+  if (!value) return false;
+  return isServiceTitle(value) || challengeSignals(value).length > 0;
+}
 
 export function parseArticleHtml(html: string, pageUrl: string): ParsedPage | null {
   if (!html || html.length < 400) return null;
-  if (CHALLENGE.test(html.slice(0, 4000)) && html.length < 20_000) return null;
+  if (isChallengeHtml(html)) return null;
 
   // Skip non-HTML content (markdown, plain text, JSON from services like Jina AI)
   const trimmed = html.trim();
@@ -116,6 +124,9 @@ export function parseArticleHtml(html: string, pageUrl: string): ParsedPage | nu
   if (!document || typeof document.querySelector !== "function") {
     return null;
   }
+  const docTitle = (document.querySelector("title")?.textContent || "").trim();
+  if (isChallengeTitle(docTitle)) return null;
+
   const ld = ldArticle(document);
   const readable = new Readability(document, { maxElemsToParse: 50_000 }).parse();
 
@@ -123,19 +134,19 @@ export function parseArticleHtml(html: string, pageUrl: string): ParsedPage | nu
     readable?.title?.trim() ||
     ld?.headline ||
     meta(document, 'meta[property="og:title"]') ||
-    document.querySelector("title")?.textContent?.trim() ||
+    docTitle ||
     "";
-  const author =
-    readable?.byline?.trim() ||
-    ld?.author ||
-    meta(document, 'meta[name="author"]') ||
-    meta(document, 'meta[property="article:author"]') ||
-    "";
+  // Author from structured byline only — no ld+json or meta fallbacks.
+  const author = readable?.byline?.trim() || "";
   const published =
     ld?.date ||
     meta(document, 'meta[property="article:published_time"]') ||
     meta(document, 'meta[name="pubdate"]') ||
     meta(document, 'meta[name="date"]') ||
+    "";
+  const updated =
+    meta(document, 'meta[property="article:modified_time"]') ||
+    meta(document, 'meta[name="modified_time"]') ||
     "";
 
   const text = (readable?.content ? readableText(readable.content) : readable?.textContent || ld?.body || "")
@@ -145,7 +156,7 @@ export function parseArticleHtml(html: string, pageUrl: string): ParsedPage | nu
     : imagesFrom(document, pageUrl);
 
   if (text.length < 280) return null;
-  return { title, author, published, text, images };
+  return { title, author, published, updated, text, images };
 }
 
 const SHELL =
@@ -164,10 +175,12 @@ export function toMarkdown(input: {
   title: string;
   author: string;
   published: string;
+  updated?: string;
   originalUrl: string;
   text: string;
   images: ArticleImage[];
   partial: boolean;
+  retrieved?: string;
 }): string {
   const lines = [
     "## Article",
@@ -175,6 +188,8 @@ export function toMarkdown(input: {
     `**Title:** ${input.title || "Unknown"}`,
     `**Author:** ${input.author || "Unknown"}`,
     `**Published:** ${input.published || "Unknown"}`,
+    input.updated ? `**Updated:** ${input.updated}` : "",
+    input.retrieved ? `**Retrieved:** ${input.retrieved}` : "",
     `**Original URL:** ${input.originalUrl}`,
     input.partial ? "**Note:** Text looks short or incomplete." : "",
     "",

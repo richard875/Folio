@@ -1,10 +1,13 @@
 import { hashMatches } from "./auth.ts";
-import { isSubstantial, looksLikeShell, toMarkdown } from "./extract.ts";
+import { isSubstantial, looksLikeShell, toMarkdown, type ParsedPage } from "./extract.ts";
 import { fetchHtmlWithRedirects } from "./fetch.ts";
+import { cleanupWsjText, isWsjUrl } from "./wsj-cleanup.ts";
 import { parseArticleResponse } from "./response.ts";
 import { assertPublicHttpUrl, probeList, type Probe } from "./targets.ts";
 import type { ArticleResult } from "./types.ts";
 import { BoundedCache, extractionLimit } from "../src/lib/runtime/limits.ts";
+import { articleRejection, challengeSignals, safeFeedText, type ArticleRejectionCode } from "./validation.ts";
+import { cleanArticleTitle, normalizePublished, publishedDateline, updatedDateline } from "./metadata.ts";
 
 const CACHE = new BoundedCache<ArticleResult>(10, 8 * 1024 * 1024, 30 * 60 * 1000);
 const BUDGET_MS = 48_000;
@@ -43,7 +46,55 @@ function setCachedArchiveUrl(original: string, finalUrl: string): void {
   ARCHIVE_RESOLVE_CACHE.set(original, { finalUrl, at: Date.now() });
 }
 
-export async function readArticle(rawUrl: string, hash: string | null): Promise<ArticleResult> {
+/** Build one article draft from a parsed page, or null when it must not be saved.
+ *
+ * Every successful parse is checked here, whatever produced it: a challenge
+ * page, an error page, an archive picker or an application shell is never
+ * saved. A null draft means "keep looking"; the code says why it failed.
+ */
+function buildDraft(args: {
+  parsed: ParsedPage;
+  url: string;
+  finalUrl: string;
+  html: string;
+  feedTitle?: string;
+  feedPublishedAt?: string;
+  retrieved: string;
+}): { draft: ArticleResult | null; code: ArticleRejectionCode | null } {
+  const { parsed, url, finalUrl, html, retrieved } = args;
+  const feed = args.feedTitle ? safeFeedText(args.feedTitle, 400) : "";
+  const cleanedText = isWsjUrl(url) ? cleanupWsjText(parsed.text, parsed.author) : parsed.text;
+  const title = cleanArticleTitle(feed || parsed.title);
+  const code = articleRejection({ title, text: cleanedText, feedTitle: feed, sourceUrl: finalUrl, html });
+  if (code) return { draft: null, code };
+  const published =
+    normalizePublished(args.feedPublishedAt) || normalizePublished(parsed.published) || publishedDateline(cleanedText) || "";
+  const updated = normalizePublished(parsed.updated) || updatedDateline(cleanedText) || "";
+  const draft: ArticleResult = {
+    title,
+    author: parsed.author,
+    published,
+    originalUrl: url,
+    text: cleanedText,
+    images: parsed.images,
+    partial: !isSubstantial(cleanedText),
+    markdown: "",
+    sourceUrl: finalUrl,
+    updated,
+    retrieved,
+  };
+  draft.markdown = toMarkdown(draft);
+  return { draft, code: null };
+}
+
+/** True when one draft is a better article than the current best. */
+function isBetter(candidate: ArticleResult, best: ArticleResult | null): boolean {
+  if (!best) return true;
+  if (best.partial !== candidate.partial) return !candidate.partial;
+  return candidate.text.length > best.text.length;
+}
+
+export async function readArticle(rawUrl: string, hash: string | null, feedTitle?: string, feedPublishedAt?: string): Promise<ArticleResult> {
   if (!hashMatches(hash)) {
     const err = new Error("Unauthorized");
     (err as Error & { status: number }).status = 401;
@@ -60,17 +111,20 @@ export async function readArticle(rawUrl: string, hash: string | null): Promise<
   catch (error) { throw Object.assign(error as Error, { status: 400 }); }
   const cached = CACHE.get(original);
   if (cached) return cached;
-  return extractionLimit.run(() => extractArticle(original));
+  return extractionLimit.run(() => extractArticle(original, feedTitle, feedPublishedAt));
 }
 
-async function extractArticle(original: string): Promise<ArticleResult> {
+async function extractArticle(original: string, feedTitle?: string, feedPublishedAt?: string): Promise<ArticleResult> {
   const started = Date.now();
   let best: ArticleResult | null = null;
+  let challengeDetected = false;
 
   const withoutSearch = new URL(original);
   withoutSearch.search = "";
   const sourceUrls = withoutSearch.href === original ? [original] : [withoutSearch.href, original];
   const passBudget = BUDGET_MS / sourceUrls.length;
+
+  const retrieved = new Date().toISOString();
 
   for (const sourceUrl of sourceUrls) {
     if (best && !best.partial) break;
@@ -130,24 +184,20 @@ async function extractArticle(original: string): Promise<ArticleResult> {
         }
 
         const parsed = parseArticleResponse(html, finalUrl, probe.method);
-        if (!parsed || looksLikeShell(parsed.title, parsed.text)) {
+        if (!parsed) {
+          if (challengeSignals(html).length >= 2) challengeDetected = true;
           continue;
         }
-        const partial = !isSubstantial(parsed.text);
-        const draft: ArticleResult = {
-          title: parsed.title,
-          author: parsed.author,
-          published: parsed.published,
-          originalUrl: original,
-          text: parsed.text,
-          images: parsed.images,
-          partial,
-          markdown: "",
-          sourceUrl: finalUrl,
-        };
-        draft.markdown = toMarkdown(draft);
-        if (!best || best.partial && !partial || best.partial === partial && parsed.text.length > best.text.length) best = draft;
-        if (!partial) break;
+        if (looksLikeShell(parsed.title, parsed.text)) {
+          continue;
+        }
+        const built = buildDraft({ parsed, url: original, finalUrl, html, feedTitle, feedPublishedAt, retrieved });
+        if (built.code) {
+          if (built.code === "challenge_page") challengeDetected = true;
+          continue;
+        }
+        if (isBetter(built.draft!, best)) best = built.draft!;
+        if (!built.draft!.partial) break;
       } catch (error) {
         // Track 429 errors for second pass
         if (error instanceof Error && error.message.includes("HTTP 429")) {
@@ -190,24 +240,20 @@ async function extractArticle(original: string): Promise<ArticleResult> {
           }
 
           const parsed = parseArticleResponse(html, retryFinalUrl, probe.method);
-          if (!parsed || looksLikeShell(parsed.title, parsed.text)) {
+          if (!parsed) {
+            if (challengeSignals(html).length >= 2) challengeDetected = true;
             continue;
           }
-          const partial = !isSubstantial(parsed.text);
-          const draft: ArticleResult = {
-            title: parsed.title,
-            author: parsed.author,
-            published: parsed.published,
-            originalUrl: original,
-            text: parsed.text,
-            images: parsed.images,
-            partial,
-            markdown: "",
-            sourceUrl: retryFinalUrl,
-          };
-          draft.markdown = toMarkdown(draft);
-          if (!best || best.partial && !partial || best.partial === partial && parsed.text.length > best.text.length) best = draft;
-          if (!partial) break;
+          if (looksLikeShell(parsed.title, parsed.text)) {
+            continue;
+          }
+          const built = buildDraft({ parsed, url: original, finalUrl: retryFinalUrl, html, feedTitle, feedPublishedAt, retrieved });
+          if (built.code) {
+            if (built.code === "challenge_page") challengeDetected = true;
+            continue;
+          }
+          if (isBetter(built.draft!, best)) best = built.draft!;
+          if (!built.draft!.partial) break;
         } catch (error) {
           // Ignore second-pass failures
           console.error("[read] second-pass failed:", { url: original, probe: probe.method, error: error instanceof Error ? error.message : String(error) });
@@ -221,9 +267,16 @@ async function extractArticle(original: string): Promise<ArticleResult> {
   }
 
   if (!best) {
-    console.error("[read] all probes failed:", { url: original });
-    const err = new Error("Could not extract an article. Please try again later.");
-    (err as Error & { status: number }).status = 422;
+    console.error("[read] all probes failed:", { url: original, challengeDetected });
+    const err = new Error(
+      challengeDetected
+        ? "Challenge page detected (CAPTCHA or verification required)."
+        : "Could not extract an article. Please try again later.",
+    );
+    (err as Error & { status: number; code?: string }).status = 422;
+    (err as Error & { status: number; code?: string }).code = challengeDetected
+      ? "challenge_page"
+      : "no_article_content";
     throw err;
   }
 

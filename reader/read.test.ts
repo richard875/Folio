@@ -651,7 +651,7 @@ describe("article output", () => {
     };
     const result = await readArticle(url, ACCESS_HASH);
     assert.deepEqual(Object.keys(JSON.parse(JSON.stringify(result))).sort(), [
-      "author", "images", "markdown", "originalUrl", "partial", "published", "sourceUrl", "text", "title",
+      "author", "images", "markdown", "originalUrl", "partial", "published", "retrieved", "sourceUrl", "text", "title", "updated",
     ]);
     assert.match(result.markdown, /Example article/);
     assert.ok(result.markdown.includes(url));
